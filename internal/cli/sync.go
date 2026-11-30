@@ -11,12 +11,12 @@ import (
 	"os"
 	"regexp"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/xballoy/dreeve-coros-connector/internal/atomicfile"
 	"github.com/xballoy/dreeve-coros-connector/internal/coros"
 	"github.com/xballoy/dreeve-coros-connector/internal/daemon"
-	"github.com/xballoy/dreeve-coros-connector/internal/fit"
 	"github.com/xballoy/dreeve-coros-connector/internal/fittitle"
 	"github.com/xballoy/dreeve-coros-connector/internal/ledger"
 	"github.com/xballoy/dreeve-coros-connector/internal/logging"
@@ -299,18 +299,26 @@ func (s *syncer) deliver(ctx context.Context, session *coros.Session, a coros.Ac
 	if err != nil {
 		return ledger.Entry{}, fmt.Errorf("download activity %s: %w", a.LabelID, err)
 	}
-	if _, err := fit.Walk(data, func(fit.Message) error { return nil }); err != nil {
+	files, err := fitFiles(data)
+	if err != nil {
 		return ledger.Entry{}, fmt.Errorf("activity %s served an invalid FIT file: %w", a.LabelID, err)
 	}
-	if s.writeTitle {
-		data = s.withTitle(data, a)
-	}
 
-	name := fitName(a.LabelID)
-	if err := atomicfile.Write(s.paths.watch, "."+name+".part", name, s.fileMode, bytes.NewReader(data)); err != nil {
-		return ledger.Entry{}, &fatalError{fmt.Errorf("deliver activity %s: %w", a.LabelID, err)}
+	names := make([]string, 0, len(files))
+	for i, file := range files {
+		if s.writeTitle {
+			file = s.withTitle(file, a)
+		}
+		name := fitName(a.LabelID)
+		if len(files) > 1 {
+			name = legName(a.LabelID, i)
+		}
+		if err := atomicfile.Write(s.paths.watch, "."+name+".part", name, s.fileMode, bytes.NewReader(file)); err != nil {
+			return ledger.Entry{}, &fatalError{fmt.Errorf("deliver activity %s: %w", a.LabelID, err)}
+		}
+		names = append(names, name)
 	}
-	return ledger.Entry{Status: ledger.Delivered, SportType: a.SportType, Name: a.Name, File: name, At: time.Now().UTC().Format(time.RFC3339)}, nil
+	return ledger.Entry{Status: ledger.Delivered, SportType: a.SportType, Name: a.Name, File: strings.Join(names, ","), At: time.Now().UTC().Format(time.RFC3339)}, nil
 }
 
 func (s *syncer) withTitle(data []byte, a coros.Activity) []byte {
